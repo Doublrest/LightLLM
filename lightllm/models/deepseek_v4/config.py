@@ -6,8 +6,8 @@ from typing import ClassVar
 
 import torch
 
-from lightllm.common.attention_state.bounded_att.sliding_window.fp8_e8m0_swa_state import FP8E8M0SlidingWindowConfig
-from lightllm.common.attention_state.full_att.compressed_att.compressed_att_state import CompressedAttentionConfig
+from lightllm.common.attention.state.bounded_att.sliding_window.fp8_e8m0_swa_state import FP8E8M0SlidingWindowConfig
+from lightllm.common.attention.state.full_att.compressed_att.compressed_att_state import CompressedAttentionConfig
 from lightllm.common.rope import get_rope
 
 

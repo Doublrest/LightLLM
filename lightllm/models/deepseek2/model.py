@@ -5,7 +5,6 @@ from lightllm.models.deepseek2.infer_struct import Deepseek2InferStateInfo
 from lightllm.models.llama.model import LlamaTpPartModel
 from lightllm.utils.log_utils import init_logger
 from lightllm.distributed.communication_op import dist_group_manager
-from lightllm.common.basemodel.attention import get_mla_decode_att_backend_class, get_mla_prefill_att_backend_class
 
 logger = init_logger(__name__)
 
@@ -13,7 +12,7 @@ logger = init_logger(__name__)
 if TYPE_CHECKING:
     from easydict import EasyDict
     from lightllm.server.core.objs.start_args_type import StartArgs
-    from lightllm.common.attention_state.full_att import FullAttentionState
+    from lightllm.common.attention.state.full_att import FullAttentionState
 
 
 class Deepseek2TpPartModel(LlamaTpPartModel):
@@ -28,11 +27,6 @@ class Deepseek2TpPartModel(LlamaTpPartModel):
 
     def __init__(self, kvargs):
         super().__init__(kvargs)
-        return
-
-    def _init_att_backend(self):
-        self.prefill_att_backend = get_mla_prefill_att_backend_class(index=0)(model=self)
-        self.decode_att_backend = get_mla_decode_att_backend_class(index=0)(model=self)
         return
 
     def _init_some_value(self):
@@ -70,13 +64,15 @@ class Deepseek2TpPartModel(LlamaTpPartModel):
         tp_world_size: int = 1,
     ) -> list["FullAttentionState"]:
         """DeepSeek MLA 保存 latent 与 RoPE，TP 副本规则由 MLA 创建入口处理。"""
-        from lightllm.common.attention_state.full_att import MLAConfig, create_mla_state
+        from lightllm.common.attention.state.full_att import MLAConfig, create_mla_state
         from lightllm.utils.torch_dtype_utils import get_torch_dtype
 
         config = cls.normalize_model_config(model_config)
         logical_layer_groups = tuple((layer_id,) for layer_id in model_logical_layer_ids)
         if not logical_layer_groups:
             return []
+        if args.llm_kv_type != "None":
+            raise ValueError(f"{cls.__name__} requires --llm_kv_type None for dense MLA, got {args.llm_kv_type!r}")
         state = create_mla_state(
             config=MLAConfig(
                 logical_layer_groups=logical_layer_groups,

@@ -164,7 +164,6 @@ def _gather_mrope_cos_sin_kernel(
     stride_pos_axis,
     stride_pos_t: tl.constexpr,
     HALF_DIM: tl.constexpr,
-    OUT_DIM: tl.constexpr,
     SECTION_T: tl.constexpr,
     SECTION_H: tl.constexpr,
     SECTION_W: tl.constexpr,
@@ -173,7 +172,7 @@ def _gather_mrope_cos_sin_kernel(
     BLOCK_ELEMENTS: tl.constexpr,
 ):
     index = tl.program_id(0) * BLOCK_ELEMENTS + tl.arange(0, BLOCK_ELEMENTS)
-    row = index // OUT_DIM
+    row = index // HALF_DIM
     col = index % HALF_DIM
     valid = row < num_tokens
     axis = tl.full((BLOCK_ELEMENTS,), 0, tl.int32)
@@ -199,18 +198,15 @@ def gather_mrope_cos_sin(
     positions: torch.Tensor,
     mrope_section: Tuple[int, int, int],
     is_interleaved: bool,
-    *,
-    repeat_half: bool = False,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     num_tokens = positions.shape[-1]
     half_dim = cos.shape[1]
-    out_dim = 2 * half_dim if repeat_half else half_dim
-    out_cos = cos.new_empty((num_tokens, out_dim))
+    out_cos = cos.new_empty((num_tokens, half_dim))
     out_sin = torch.empty_like(out_cos)
     if num_tokens == 0:
         return out_cos, out_sin
     has_axes = positions.ndim == 2
-    _gather_mrope_cos_sin_kernel[(triton.cdiv(num_tokens * out_dim, 256),)](
+    _gather_mrope_cos_sin_kernel[(triton.cdiv(num_tokens * half_dim, 256),)](
         cos,
         sin,
         positions,
@@ -224,7 +220,6 @@ def gather_mrope_cos_sin(
         positions.stride(0) if has_axes else 0,
         positions.stride(-1),
         HALF_DIM=half_dim,
-        OUT_DIM=out_dim,
         SECTION_T=mrope_section[0] if has_axes else 0,
         SECTION_H=mrope_section[1] if has_axes else 0,
         SECTION_W=mrope_section[2] if has_axes else 0,

@@ -44,7 +44,8 @@ def _assert_rotated(actual, expected, rotary_dim, dtype):
     [
         (128, 128, 8, 2, True),  # Llama / Qwen
         (128, 32, 8, 2, True),  # partial rotary
-        (80, 20, 6, 6, True),  # StableLM: half rotary dim 10 is not a power of two
+        (80, 20, 6, 6, True),  # half rotary dim 10 is not a power of two
+        (160, 40, 8, 4, True),  # half rotary dim 20 is not a power of two
         (96, 96, 12, 4, True),  # Phi3: half rotary dim 48
         (64, 64, 16, 1, False),  # DeepSeek2 rope part, GPT-J layout
         (64, 64, 128, 1, False),
@@ -187,9 +188,37 @@ def test_multi_axis_rope_rotates_each_section_with_its_axis():
 
 
 @requires_cuda
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("is_neox_style", [True, False])
+@pytest.mark.parametrize("head_dim,rotary_dim", [(80, 20), (160, 40), (96, 96), (128, 64)])
+def test_rope_strided_views_preserve_unwritten_lanes(dtype, is_neox_style, head_dim, rotary_dim):
+    torch.manual_seed(42)
+    tokens, q_heads, k_heads = 17, 5, 3
+    rope = _rope(head_dim, rotary_dim, dtype, is_neox_style=is_neox_style)
+    q_storage = torch.randn(tokens + 2, q_heads + 1, head_dim * 2, device="cuda", dtype=dtype)
+    q = q_storage[1:-1, :q_heads, ::2]
+    q_before = q_storage.clone()
+    k_storage = torch.randn(tokens + 2, 2 * k_heads + 1, head_dim * 2, device="cuda", dtype=dtype)
+    k = k_storage[1:-1, :k_heads, ::2]
+    k_before = k_storage.clone()
+    positions = torch.randint(0, rope.config.max_position, (tokens,), device="cuda")
+    cos, sin = rope.cos_cached[positions], rope.sin_cached[positions]
+    expected_q = _rotate_reference(q, cos, sin, rotary_dim, is_neox_style)
+    expected_k = _rotate_reference(k, cos, sin, rotary_dim, is_neox_style)
+
+    rope(positions, q, k)
+
+    _assert_rotated(q, expected_q, rotary_dim, dtype)
+    _assert_rotated(k, expected_k, rotary_dim, dtype)
+    for storage, before, heads in ((q_storage, q_before, q_heads), (k_storage, k_before, k_heads)):
+        written = torch.zeros_like(storage, dtype=torch.bool)
+        written[1:-1, :heads, : rotary_dim * 2 : 2] = True
+        assert torch.equal(storage[~written], before[~written])
+
+
+@requires_cuda
 @pytest.mark.parametrize("interleaved", [False, True])
-@pytest.mark.parametrize("repeat_half", [False, True])
-def test_mrope_gather_cos_sin_matches_reference(interleaved, repeat_half):
+def test_mrope_gather_cos_sin_matches_reference(interleaved):
     torch.manual_seed(0)
     cfg = RopeConfig(
         head_dim=128,
@@ -202,18 +231,14 @@ def test_mrope_gather_cos_sin_matches_reference(interleaved, repeat_half):
     rope = MRope.build(cfg, dtype=torch.bfloat16, device="cuda")
 
     positions_3d = torch.randint(0, 256, (3, 13), device="cuda", dtype=torch.int64)
-    cos, sin = rope.gather_cos_sin(positions_3d, repeat_half=repeat_half)
+    cos, sin = rope.gather_cos_sin(positions_3d)
     exp_cos, exp_sin = _mrope_angles(rope, positions_3d)
-    if repeat_half:
-        exp_cos, exp_sin = exp_cos.repeat(1, 2), exp_sin.repeat(1, 2)
     torch.testing.assert_close(cos, exp_cos, atol=0, rtol=0)
     torch.testing.assert_close(sin, exp_sin, atol=0, rtol=0)
 
     positions_1d = torch.randint(0, 256, (7,), device="cuda", dtype=torch.int32)
-    cos_1d, sin_1d = rope.gather_cos_sin(positions_1d, repeat_half=repeat_half)
+    cos_1d, sin_1d = rope.gather_cos_sin(positions_1d)
     exp_cos_1d, exp_sin_1d = rope.cos_cached[positions_1d.long()], rope.sin_cached[positions_1d.long()]
-    if repeat_half:
-        exp_cos_1d, exp_sin_1d = exp_cos_1d.repeat(1, 2), exp_sin_1d.repeat(1, 2)
     torch.testing.assert_close(cos_1d, exp_cos_1d, atol=0, rtol=0)
     torch.testing.assert_close(sin_1d, exp_sin_1d, atol=0, rtol=0)
 

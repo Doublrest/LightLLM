@@ -49,6 +49,7 @@ class DeepseekV4MTPModel(DeepseekV4TpPartModel):
 
     def _init_custom(self):
         self.dsv4_workspace = self.main_model.dsv4_workspace
+        self.swa_prefill_buffer = self.main_model.swa_prefill_buffer
         return
 
     def _init_weights(self, start_layer_index=None):

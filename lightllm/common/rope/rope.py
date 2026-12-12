@@ -69,7 +69,7 @@ class MRope(Rope):
             self.config.mrope_interleaved,
         )
 
-    def gather_cos_sin(self, positions: torch.Tensor, *, repeat_half: bool = False) -> Tuple[torch.Tensor, torch.Tensor]:
+    def gather_cos_sin(self, positions: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         from .kernels.mrope import gather_mrope_cos_sin
 
         return gather_mrope_cos_sin(
@@ -78,7 +78,6 @@ class MRope(Rope):
             positions,
             self.config.mrope_section,
             self.config.mrope_interleaved,
-            repeat_half=repeat_half,
         )
 
 

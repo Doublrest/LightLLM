@@ -3,7 +3,6 @@ import pytest
 import torch
 
 from lightllm.common.rope import MRope, MultiAxisRope, Rope, get_rope
-from lightllm.models.bloom.model import BloomTpPartModel
 from lightllm.models.deepseek2.model import Deepseek2TpPartModel
 from lightllm.models.deepseek3_2.layer_infer.transformer_layer_infer import NsaInfer
 from lightllm.models.deepseek3_2.model import Deepseek3_2TpPartModel
@@ -110,9 +109,8 @@ def test_get_rope_shares_tables_across_calls_and_classes():
     assert type(r1) is Rope and type(m1) is MRope
 
 
-@pytest.mark.parametrize("model_class", [BloomTpPartModel, Glm5NextTpPartModel])
-def test_models_without_rope_bind_none(model_class):
-    model = _model(model_class, {"rope_theta": 10000.0})
+def test_models_without_rope_bind_none():
+    model = _model(Glm5NextTpPartModel, {"rope_theta": 10000.0})
 
     model._init_rope()
 
@@ -243,7 +241,11 @@ def test_gemma3_global_layers_use_full_attention_rope():
     model._init_rope(device="cpu")
 
     sliding, full = model.layers_infer[0].rope, model.layers_infer[5].rope
-    assert sliding.config.base == 10000.0 and sliding.config.scaling_type == "default" and sliding.config.head_dim == 256
+    assert (
+        sliding.config.base == 10000.0
+        and sliding.config.scaling_type == "default"
+        and sliding.config.head_dim == 256
+    )
     assert full.config.base == 1000000.0 and full.config.scaling_type == "linear"
     assert all(_same_tables(layer.rope, sliding) for layer in model.layers_infer[:5])
     assert not _same_tables(sliding, full)
