@@ -1,3 +1,5 @@
+"""RoPE 公共算子包：提供静态配置解析、cos/sin 建表、表缓存与 Triton 旋转算子。"""
+
 from .config import RopeConfig
 from .rope import MRope, MultiAxisRope, Rope, get_rope
 from .scaling import build_cos_sin, qwen_ntk_alphas, yarn_mscale

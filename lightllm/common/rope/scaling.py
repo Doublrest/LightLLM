@@ -1,5 +1,8 @@
+"""RoPE 各缩放策略的 CPU fp32 cos/sin 建表实现，数值语义对齐 HuggingFace。"""
+
+from __future__ import annotations
+
 import math
-from typing import Tuple
 
 import torch
 
@@ -7,8 +10,10 @@ from .config import RopeConfig
 
 
 class RopeScaling:
+    """按 RopeConfig.scaling_type 分发并构造 [max_position, rotary_dim // 2] 的 fp32 cos/sin 表。"""
+
     @classmethod
-    def build(cls, cfg: RopeConfig) -> Tuple[torch.Tensor, torch.Tensor]:
+    def build(cls, cfg: RopeConfig) -> tuple[torch.Tensor, torch.Tensor]:
         builders = {
             "default": cls.default,
             "linear": cls.default,
@@ -27,21 +32,21 @@ class RopeScaling:
     @staticmethod
     def _cos_sin(
         positions: torch.Tensor, inv_freq: torch.Tensor, attention_factor: float = 1.0
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         freqs = torch.outer(positions, inv_freq)
         if attention_factor == 1.0:
             return torch.cos(freqs), torch.sin(freqs)
         return torch.cos(freqs) * attention_factor, torch.sin(freqs) * attention_factor
 
     @classmethod
-    def default(cls, cfg: RopeConfig) -> Tuple[torch.Tensor, torch.Tensor]:
+    def default(cls, cfg: RopeConfig) -> tuple[torch.Tensor, torch.Tensor]:
         dim = cfg.rotary_dim
         inv_freq = 1.0 / (cfg.base ** (torch.arange(0, dim, 2, dtype=torch.float32) / dim))
         t = torch.arange(0, cfg.max_position, dtype=torch.float32) / cfg.scaling_factor
         return cls._cos_sin(t, inv_freq)
 
     @classmethod
-    def proportional(cls, cfg: RopeConfig) -> Tuple[torch.Tensor, torch.Tensor]:
+    def proportional(cls, cfg: RopeConfig) -> tuple[torch.Tensor, torch.Tensor]:
         head_dim = cfg.head_dim
         rope_angles = int(cfg.scaling_params.get("partial_rotary_factor", 1.0) * head_dim // 2)
         inv_freq = 1.0 / (cfg.base ** (torch.arange(0, 2 * rope_angles, 2, dtype=torch.float32) / head_dim))
@@ -54,7 +59,7 @@ class RopeScaling:
         return cls._cos_sin(t, inv_freq)
 
     @classmethod
-    def dynamic_ntk(cls, cfg: RopeConfig) -> Tuple[torch.Tensor, torch.Tensor]:
+    def dynamic_ntk(cls, cfg: RopeConfig) -> tuple[torch.Tensor, torch.Tensor]:
         dim, factor, rows = cfg.rotary_dim, cfg.scaling_factor, cfg.max_position
         trained = cfg.scaling_params.get("max_position_embeddings", 2048)
         exponents = torch.arange(0, dim, 2, dtype=torch.float32) / dim
@@ -77,7 +82,7 @@ class RopeScaling:
         return 0.1 * mscale * math.log(scale) + 1.0
 
     @classmethod
-    def yarn(cls, cfg: RopeConfig) -> Tuple[torch.Tensor, torch.Tensor]:
+    def yarn(cls, cfg: RopeConfig) -> tuple[torch.Tensor, torch.Tensor]:
         dim, base, scale, p = cfg.rotary_dim, cfg.base, cfg.scaling_factor, cfg.scaling_params
         original = p.get("original_max_position_embeddings", 2048)
         pos_freqs = base ** (torch.arange(0, dim, 2, dtype=torch.float32) / dim)
@@ -107,7 +112,7 @@ class RopeScaling:
         return cls._cos_sin(t, inv_freq, float(attention_factor))
 
     @classmethod
-    def llama3(cls, cfg: RopeConfig) -> Tuple[torch.Tensor, torch.Tensor]:
+    def llama3(cls, cfg: RopeConfig) -> tuple[torch.Tensor, torch.Tensor]:
         p, factor, dim = cfg.scaling_params, cfg.scaling_factor, cfg.rotary_dim
         low_freq_factor = p.get("low_freq_factor", 1.0)
         high_freq_factor = p.get("high_freq_factor", 4.0)
@@ -126,7 +131,7 @@ class RopeScaling:
         return cls._cos_sin(t, inv_freq)
 
     @classmethod
-    def longrope(cls, cfg: RopeConfig) -> Tuple[torch.Tensor, torch.Tensor]:
+    def longrope(cls, cfg: RopeConfig) -> tuple[torch.Tensor, torch.Tensor]:
         p, dim, rows = cfg.scaling_params, cfg.rotary_dim, cfg.max_position
         original = p.get("original_max_position_embeddings")
         if original is None:
@@ -155,7 +160,7 @@ class RopeScaling:
         return cos, sin
 
     @staticmethod
-    def qwen_ntk_alphas(max_position_embeddings: int, seq_length: int) -> Tuple[int, ...]:
+    def qwen_ntk_alphas(max_position_embeddings: int, seq_length: int) -> tuple[int, ...]:
         alphas = {
             max(2 ** math.ceil(math.log(seq_len / seq_length, 2) + 1), 1)
             for seq_len in range(1, max_position_embeddings + 1)
@@ -163,7 +168,7 @@ class RopeScaling:
         return tuple(sorted(alphas))
 
     @classmethod
-    def ntk_alpha_set(cls, cfg: RopeConfig) -> Tuple[torch.Tensor, torch.Tensor]:
+    def ntk_alpha_set(cls, cfg: RopeConfig) -> tuple[torch.Tensor, torch.Tensor]:
         dim, p = cfg.rotary_dim, cfg.scaling_params
         exponents = torch.arange(0, dim, 2, dtype=torch.float32) / dim
         alphas = cls.qwen_ntk_alphas(p.get("max_position_embeddings"), p.get("seq_length"))

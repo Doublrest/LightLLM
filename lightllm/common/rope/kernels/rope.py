@@ -1,3 +1,13 @@
+"""标准 1D RoPE Triton 原地旋转 kernel。
+
+kernel 内部按 positions 直接索引 cos/sin 表并在 fp32 中完成旋转，写回目标 dtype 时单次舍入；
+支持 NeoX 与 GPT-J 两种布局、非 2 的幂次 rotary_dim 以及任意跨步的 q/k 视图。
+"""
+
+from __future__ import annotations
+
+from typing import Optional
+
 import torch
 import triton
 import triton.language as tl
@@ -138,13 +148,14 @@ def _launch_config(num_tokens: int, num_heads: int, rotary_dim: int, block_seq: 
 @torch.no_grad()
 def rope_fwd(
     q: torch.Tensor,
-    k,
+    k: Optional[torch.Tensor],
     cos: torch.Tensor,
     sin: torch.Tensor,
     positions: torch.Tensor,
     rotary_dim: int,
     is_neox_style: bool = True,
-):
+) -> None:
+    """按 positions（[T]）从 cos/sin 表（[max_pos, rotary_dim // 2]）查表并原地旋转 q/k。"""
     num_tokens, head_num_q = q.shape[0], q.shape[1]
     if num_tokens == 0:
         return

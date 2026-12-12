@@ -1,4 +1,6 @@
-from typing import Tuple
+"""多模态 3 轴 MRoPE Triton 原地旋转与 cos/sin 合并查表 kernel。"""
+
+from __future__ import annotations
 
 import torch
 import triton
@@ -105,9 +107,10 @@ def mrope_fwd(
     sin: torch.Tensor,
     positions: torch.Tensor,
     rotary_dim: int,
-    mrope_section: Tuple[int, int, int],
+    mrope_section: tuple[int, int, int],
     is_interleaved: bool,
-):
+) -> None:
+    """按 3 轴 positions（[3, T]）合并查表并原地旋转 q/k（NeoX 布局，fp32 旋转）。"""
     num_tokens, head_num_q, head_num_k = q.shape[0], q.shape[1], k.shape[1]
     if num_tokens == 0:
         return
@@ -196,9 +199,10 @@ def gather_mrope_cos_sin(
     cos: torch.Tensor,
     sin: torch.Tensor,
     positions: torch.Tensor,
-    mrope_section: Tuple[int, int, int],
+    mrope_section: tuple[int, int, int],
     is_interleaved: bool,
-) -> Tuple[torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """按 1D [T] 或 3 轴 [3, T] positions 从 cos/sin 表合并抽取 [T, rotary_dim // 2]。"""
     num_tokens = positions.shape[-1]
     half_dim = cos.shape[1]
     out_cos = cos.new_empty((num_tokens, half_dim))

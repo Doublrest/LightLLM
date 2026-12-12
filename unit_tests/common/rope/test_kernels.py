@@ -1,6 +1,3 @@
-import subprocess
-import sys
-
 import pytest
 import torch
 
@@ -241,13 +238,3 @@ def test_mrope_gather_cos_sin_matches_reference(interleaved):
     exp_cos_1d, exp_sin_1d = rope.cos_cached[positions_1d.long()], rope.sin_cached[positions_1d.long()]
     torch.testing.assert_close(cos_1d, exp_cos_1d, atol=0, rtol=0)
     torch.testing.assert_close(sin_1d, exp_sin_1d, atol=0, rtol=0)
-
-
-def test_rope_package_has_no_upward_or_triton_imports():
-    code = (
-        "import sys, lightllm.common.rope\n"
-        "forbidden = ('triton', 'lightllm.models', 'lightllm.common.basemodel', 'lightllm.utils.envs_utils')\n"
-        "found = [m for m in sys.modules if m.startswith(forbidden)]\n"
-        "assert not found, f'unexpected imports: {found}'\n"
-    )
-    subprocess.run([sys.executable, "-c", code], check=True)

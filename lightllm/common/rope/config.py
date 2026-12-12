@@ -1,39 +1,61 @@
+"""单层 RoPE 的加载期静态配置与 HuggingFace 配置解析。"""
+
+from __future__ import annotations
+
 from dataclasses import dataclass, field
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Mapping, Optional
 
 
-@dataclass
+@dataclass(frozen=True)
 class RopeConfig:
+    """单层 RoPE 的静态配置，在模型加载时确定并由 Rope 实例持有。"""
+
+    # 单个注意力头的完整维度，用于校验 rotary_dim 上界及 proportional RoPE 频率计算。
     head_dim: int
+    # 实际参与旋转的前部偶数通道数，满足 0 < rotary_dim <= head_dim；超出部分保持原样。
     rotary_dim: int
+    # RoPE 频率底数（theta），已包含默认/线性路径上的 NTK alpha 底数缩放结果。
     base: float
+    # 预计算 cos/sin 表的最大位置行数，决定查表有效范围 [0, max_position)。
     max_position: int
+    # 长度外推缩放策略名：default、linear、proportional、dynamic、yarn、llama3、longrope、ntk_alpha_set。
     scaling_type: str = "default"
+    # 长度外推缩放系数（factor），由各缩放策略在建表时消费。
     scaling_factor: float = 1.0
-    scaling_params: Dict[str, Any] = field(default_factory=dict)
+    # 缩放策略专属参数字典（如 yarn 的 beta_fast/mscale、longrope 的 short/long_factor 等）。
+    scaling_params: dict[str, Any] = field(default_factory=dict)
+    # 为真时按 NeoX 半切布局旋转 (i, i + rotary_dim/2)；为假时按 GPT-J 相邻对布局旋转 (2i, 2i + 1)。
     is_neox_style: bool = True
-    mrope_section: Optional[Tuple[int, ...]] = None
+    # 多模态 MRoPE 的三轴非负频率分段 (t, h, w)，超出部分归时间轴；普通 1D RoPE 为 None。
+    mrope_section: Optional[tuple[int, ...]] = None
+    # 为真时采用交错排布的 MRoPE（Qwen3-VL / Qwen3.5 / Qwen4-MoE），否则按三段连续排布（Qwen2-VL）。
     mrope_interleaved: bool = False
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
+        if self.head_dim <= 0:
+            raise ValueError(f"head_dim must be positive, got {self.head_dim}")
         if self.rotary_dim <= 0 or self.rotary_dim % 2 != 0 or self.rotary_dim > self.head_dim:
             raise ValueError(f"rotary_dim must be even and in (0, {self.head_dim}], got {self.rotary_dim}")
+        if self.base <= 0:
+            raise ValueError(f"base must be positive, got {self.base}")
         if self.max_position <= 0:
             raise ValueError(f"max_position must be positive, got {self.max_position}")
+        if self.scaling_factor <= 0:
+            raise ValueError(f"scaling_factor must be positive, got {self.scaling_factor}")
 
     @classmethod
     def from_hf_config(
         cls,
         config: Mapping[str, Any],
-        *,
         head_dim: int,
         max_position: int,
         layer_type: Optional[str] = None,
         ntk_alpha: float = 1.0,
         is_neox_style: bool = True,
         mrope_interleaved: Optional[bool] = None,
-        default_mrope_section: Optional[Tuple[int, ...]] = None,
-    ) -> "RopeConfig":
+        default_mrope_section: Optional[tuple[int, ...]] = None,
+    ) -> RopeConfig:
+        """从 HuggingFace model config 解析出当前层的静态 RopeConfig。"""
         params = cls._extract_rope_params(config, layer_type)
 
         if config.get("use_dynamic_ntk", False) and config.get("use_logn_attn", False):
@@ -59,7 +81,7 @@ class RopeConfig:
         if scaling_type in ("default", "linear") and ntk_alpha > 1:
             base = base * (ntk_alpha ** (rotary_dim / (rotary_dim - 2)))
 
-        scaling_params: Dict[str, Any] = {}
+        scaling_params: dict[str, Any] = {}
         original_max_pos = (
             config.get("original_max_position_embeddings")
             or params.get("original_max_position_embeddings")
@@ -117,7 +139,8 @@ class RopeConfig:
             mrope_interleaved=mrope_interleaved,
         )
 
-    def table_key(self) -> Tuple[Any, ...]:
+    def table_key(self) -> tuple[Any, ...]:
+        """仅包含决定 cos/sin 数值的字段，用作跨层、跨主/草稿模型的表缓存键。"""
         params = tuple(sorted((k, tuple(v) if isinstance(v, list) else v) for k, v in self.scaling_params.items()))
         return (
             self.head_dim,
@@ -130,7 +153,7 @@ class RopeConfig:
         )
 
     @staticmethod
-    def _extract_rope_params(config: Mapping[str, Any], layer_type: Optional[str]) -> dict:
+    def _extract_rope_params(config: Mapping[str, Any], layer_type: Optional[str]) -> dict[str, Any]:
         params = config.get("rope_parameters")
         if params is None:
             params = config.get("rope_scaling")

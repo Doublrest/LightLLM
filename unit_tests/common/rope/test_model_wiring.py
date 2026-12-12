@@ -107,6 +107,16 @@ def test_get_rope_shares_tables_across_calls_and_classes():
     m1 = get_rope(cfg, head_dim=64, max_position=32, dtype=torch.float32, device="cpu", rope_cls=MRope)
     assert _same_tables(r1, r2) and _same_tables(r1, m1)
     assert type(r1) is Rope and type(m1) is MRope
+    Rope.clear_cache()
+    r3 = get_rope(cfg, head_dim=64, max_position=32, dtype=torch.float32, device="cpu")
+    assert not _same_tables(r1, r3)
+
+
+def test_mrope_rejects_invalid_section():
+    for bad in ([8, 8], [8, -1, 8]):
+        cfg = {"rope_theta": 10000.0, "rope_scaling": {"type": "mrope", "mrope_section": bad}}
+        with pytest.raises(ValueError, match="mrope_section"):
+            get_rope(cfg, head_dim=64, max_position=32, dtype=torch.float32, device="cpu", rope_cls=MRope)
 
 
 def test_models_without_rope_bind_none():

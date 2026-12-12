@@ -145,3 +145,14 @@ def test_config_compares_by_value():
 def test_invalid_rotary_dim_is_rejected(rotary_dim):
     with pytest.raises(ValueError, match="rotary_dim"):
         RopeConfig(head_dim=128, rotary_dim=rotary_dim, base=10000.0, max_position=16)
+
+
+def test_config_is_frozen_and_rejects_non_positive_fields():
+    cfg = RopeConfig(head_dim=128, rotary_dim=128, base=10000.0, max_position=16)
+    with pytest.raises(AttributeError):
+        cfg.base = 500000.0
+    for field_name in ("head_dim", "base", "max_position", "scaling_factor"):
+        kwargs = dict(head_dim=128, rotary_dim=128, base=10000.0, max_position=16, scaling_factor=1.0)
+        kwargs[field_name] = 0
+        with pytest.raises(ValueError, match=field_name):
+            RopeConfig(**kwargs)

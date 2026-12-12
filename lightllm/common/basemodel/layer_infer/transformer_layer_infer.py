@@ -12,4 +12,5 @@ class TransformerLayerInfer(BaseLayerInfer):
         return
 
     def init_rope(self, dtype, max_seq_length: int, device: str = "cuda"):
+        """绑定本层的 RoPE 算子；无需 RoPE 的层保持 self.rope = None。"""
         pass
