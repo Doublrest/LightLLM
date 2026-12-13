@@ -16,14 +16,20 @@ class Gemma3TransformerLayerInfer(LlamaTransformerLayerInfer):
         self.tp_v_head_num_ = network_config["num_key_value_heads"]
         self.eps_ = 1e-6
         self.head_dim_ = 256
-        self.sliding_window_pattern = 6
+        self.sliding_window_pattern = network_config.get("sliding_window_pattern", 6)
         return
 
     def init_rope(self, dtype, max_seq_length: int, device: str = "cuda"):
-        is_sliding = bool((self.layer_num_ + 1) % self.sliding_window_pattern)
         config = self.network_config_
-        if is_sliding and "rope_local_base_freq" in config:
+        cfg_types = config.get("layer_types")
+        if cfg_types and self.layer_num_ < len(cfg_types):
+            layer_type = cfg_types[self.layer_num_]
+        else:
+            is_sliding = bool((self.layer_num_ + 1) % self.sliding_window_pattern)
+            layer_type = "sliding_attention" if is_sliding else "full_attention"
+        if not config.get("rope_parameters") and layer_type == "sliding_attention" and "rope_local_base_freq" in config:
             config = {"rope_theta": config["rope_local_base_freq"]}
+            layer_type = None
         max_position = max(max_seq_length, self.network_config_.get("max_position_embeddings", 0))
         self.rope = get_rope(
             config,
@@ -31,6 +37,7 @@ class Gemma3TransformerLayerInfer(LlamaTransformerLayerInfer):
             max_position=max_position,
             dtype=dtype,
             device=device,
+            layer_type=layer_type,
         )
 
     def _get_qkv(

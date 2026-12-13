@@ -104,8 +104,10 @@ class RopeScaling:
         attention_factor = p.get("attention_factor")
         if attention_factor is None:
             mscale, mscale_all_dim = p.get("mscale"), p.get("mscale_all_dim")
-            if mscale and mscale_all_dim:
-                attention_factor = cls.yarn_mscale(scale, mscale) / cls.yarn_mscale(scale, mscale_all_dim)
+            if mscale_all_dim:
+                attention_factor = cls.yarn_mscale(scale, 1.0 if mscale is None else mscale) / cls.yarn_mscale(
+                    scale, mscale_all_dim
+                )
             else:
                 attention_factor = cls.yarn_mscale(scale)
         t = torch.arange(0, cfg.max_position, dtype=torch.float32)
@@ -147,17 +149,18 @@ class RopeScaling:
             raise ValueError("longrope RoPE requires short_factor and long_factor")
 
         exponents = torch.arange(0, dim, 2, dtype=torch.float32) / dim
-        cos = torch.empty((rows, dim // 2), dtype=torch.float32)
-        sin = torch.empty((rows, dim // 2), dtype=torch.float32)
+        short_inv_freq = 1.0 / (torch.tensor(raw_short, dtype=torch.float32) * cfg.base ** exponents)
         head = min(rows, original)
-        inv_freq = 1.0 / (torch.tensor(raw_short, dtype=torch.float32) * cfg.base ** exponents)
-        cos[:head], sin[:head] = cls._cos_sin(torch.arange(0, head, dtype=torch.float32), inv_freq, attention_factor)
-        if rows > original:
-            inv_freq = 1.0 / (torch.tensor(raw_long, dtype=torch.float32) * cfg.base ** exponents)
-            cos[head:], sin[head:] = cls._cos_sin(
-                torch.arange(original, rows, dtype=torch.float32), inv_freq, attention_factor
-            )
-        return cos, sin
+        short_cos, short_sin = cls._cos_sin(
+            torch.arange(0, head, dtype=torch.float32), short_inv_freq, attention_factor
+        )
+        if rows <= original:
+            return short_cos, short_sin
+        # 长序列（seq_len > original）需整段使用 long_factor，紧接在 short 段之后堆叠，
+        # 推理侧对长请求按 position_ids + original 查表，与 HF 数值一致。
+        long_inv_freq = 1.0 / (torch.tensor(raw_long, dtype=torch.float32) * cfg.base ** exponents)
+        long_cos, long_sin = cls._cos_sin(torch.arange(0, rows, dtype=torch.float32), long_inv_freq, attention_factor)
+        return torch.cat((short_cos, long_cos)), torch.cat((short_sin, long_sin))
 
     @staticmethod
     def qwen_ntk_alphas(max_position_embeddings: int, seq_length: int) -> tuple[int, ...]:

@@ -460,3 +460,266 @@ def test_neo_chat_builds_multi_axis_rope_with_shared_spatial_table():
     assert h_rope is w_rope
     assert h_rope.config.head_dim == 32 and h_rope.config.base == 10000.0
     assert _same_tables(rope1.axes[0], temporal) and _same_tables(rope1.axes[1], h_rope)
+
+
+@pytest.mark.parametrize("key", ["rope_parameters", "rope_scaling"])
+def test_neo_chat_spatial_rope_theta_hw_overrides_nested_rope_theta(key):
+    config = {
+        "rope_theta": 5000000.0,
+        "rope_theta_hw": 10000.0,
+        key: {"rope_type": "default", "rope_theta": 5000000.0},
+    }
+    model = _model(NeoTpPartModel, config, num_layers=1, head_dim=128)
+
+    model._init_rope(device="cpu")
+
+    temporal, h_rope, w_rope = model.layers_infer[0].rope.axes
+    assert temporal.config.base == 5000000.0
+    assert h_rope is w_rope and h_rope.config.base == 10000.0
+    assert config[key]["rope_theta"] == 5000000.0
+
+
+def test_gemma4_init_custom_succeeds_without_removed_dp_prefill_balance_arg():
+    from types import SimpleNamespace
+
+    model = Gemma4TpPartModel.__new__(Gemma4TpPartModel)
+    model.args = SimpleNamespace()
+    model.config = {"enable_moe_block": False}
+
+    model._init_custom()
+
+
+def test_gemma3_grouped_rope_parameters_passes_layer_type():
+    config = {
+        "rope_local_base_freq": 5000.0,
+        "rope_parameters": {
+            "sliding_attention": {"rope_type": "default", "rope_theta": 10000.0},
+            "full_attention": {"rope_type": "linear", "rope_theta": 1000000.0, "factor": 8.0},
+        },
+    }
+    model = _model(
+        Gemma3TpPartModel,
+        config,
+        num_layers=6,
+        head_dim=256,
+        layer_fields=lambda i: {"sliding_window_pattern": 6},
+    )
+
+    model._init_rope(device="cpu")
+
+    sliding, full = model.layers_infer[0].rope, model.layers_infer[5].rope
+    assert sliding.config.base == 10000.0 and sliding.config.scaling_type == "default"
+    assert full.config.base == 1000000.0 and full.config.scaling_type == "linear" and full.config.scaling_factor == 8.0
+    assert all(_same_tables(layer.rope, sliding) for layer in model.layers_infer[:5])
+    assert not _same_tables(sliding, full)
+
+
+def test_init_rope_covers_warmup_batch_max_tokens_and_qwen_dynamic_ntk():
+    from types import SimpleNamespace
+    from lightllm.common.rope import qwen_ntk_alphas
+    from lightllm.models.qwen.infer_struct import QwenInferStateInfo
+    from lightllm.models.qwen.model import QWenTpPartModel
+
+    llama = _model(
+        LlamaTpPartModel,
+        {"rope_theta": 10000.0, "max_position_embeddings": 4096},
+        num_layers=1,
+        max_seq_length=4112,
+        batch_max_tokens=16384,
+    )
+    llama._init_rope(device="cpu")
+    assert llama.layers_infer[0].rope.config.max_position == 16384
+    assert llama.layers_infer[0].rope.cos_cached.shape[0] == 16384
+
+    tpsp_llama = _model(
+        LlamaTpPartModel,
+        {"rope_theta": 10000.0, "max_position_embeddings": 4096},
+        num_layers=1,
+        max_seq_length=4112,
+        batch_max_tokens=None,
+        tp_world_size_=8,
+        args=SimpleNamespace(
+            enable_prefill_cudagraph=True,
+            prefill_cudagraph_max_handle_token=8190,
+            enable_tpsp_mix_mode=True,
+        ),
+    )
+    tpsp_llama._init_rope(device="cpu")
+    assert tpsp_llama.layers_infer[0].rope.config.max_position == 8192
+
+    qwen_cfg = {
+        "rope_theta": 10000.0,
+        "max_position_embeddings": 8192,
+        "seq_length": 2048,
+        "use_dynamic_ntk": True,
+        "use_logn_attn": True,
+    }
+    qwen = _model(
+        QWenTpPartModel,
+        qwen_cfg,
+        num_layers=1,
+        max_seq_length=4112,
+        batch_max_tokens=16384,
+        max_ntk_alpha=len(qwen_ntk_alphas(8192, 2048)) - 1,
+        logn_tensor=None,
+    )
+    qwen._init_rope(device="cpu")
+    rope = qwen.layers_infer[0].rope
+    assert rope.config.max_position == 16384
+    assert rope.cos_cached.shape[0] == 4 * 16384
+
+    state = QwenInferStateInfo()
+    state.is_prefill = True
+    state.b_seq_len = torch.tensor([16384], dtype=torch.int32)
+    state.b_q_seq_len = torch.tensor([16384], dtype=torch.int32)
+    state.position_ids = torch.arange(16384, dtype=torch.int32)
+    # Bypass CUDA gen_prefill_params by exercising the Qwen offset computation directly.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("lightllm.common.basemodel.infer_struct.InferStateInfo.init_some_extra_state", lambda self, m: None)
+        state.init_some_extra_state(qwen)
+    assert int(state.rope_position_ids.min()) == 3 * 16384
+    assert int(state.rope_position_ids.max()) == 4 * 16384 - 1 < rope.cos_cached.shape[0]
+
+
+def test_deepseek2_yarn_softmax_scale_matches_rope_config(runtime_start_args):
+    from lightllm.common.rope import yarn_mscale
+    from lightllm.models.deepseek2.layer_infer.transformer_layer_infer import Deepseek2TransformerLayerInfer
+
+    base_net = dict(
+        num_attention_heads=16,
+        num_key_value_heads=16,
+        hidden_size=1024,
+        rms_norm_eps=1e-6,
+        qk_nope_head_dim=128,
+        qk_rope_head_dim=64,
+        v_head_dim=128,
+        q_lora_rank=None,
+        kv_lora_rank=512,
+        n_routed_experts=None,
+        first_k_dense_replace=0,
+        n_shared_experts=None,
+        num_experts_per_tok=1,
+        norm_topk_prob=True,
+        n_group=1,
+        topk_group=1,
+        max_position_embeddings=163840,
+        original_max_position_embeddings=4096,
+    )
+    base_scale = 192 ** -0.5
+
+    # transformers v5 rope_parameters with explicit mscale & mscale_all_dim.
+    v5_layer = Deepseek2TransformerLayerInfer(
+        0,
+        {
+            **base_net,
+            "rope_parameters": {
+                "rope_type": "yarn",
+                "factor": 40.0,
+                "mscale": 0.707,
+                "mscale_all_dim": 0.707,
+            },
+        },
+    )
+    assert v5_layer.softmax_scale == pytest.approx(base_scale * yarn_mscale(40.0, 0.707) ** 2)
+
+    # Omitted factor is derived from max_position_embeddings / original_max_position_embeddings.
+    derived_layer = Deepseek2TransformerLayerInfer(
+        0,
+        {**base_net, "rope_scaling": {"type": "yarn", "mscale": 1.0, "mscale_all_dim": 1.0}},
+    )
+    assert derived_layer.softmax_scale == pytest.approx(base_scale * yarn_mscale(40.0, 1.0) ** 2)
+
+    # Explicit attention_factor disables automatic mscale_all_dim redistribution into softmax_scale.
+    explicit_af_layer = Deepseek2TransformerLayerInfer(
+        0,
+        {
+            **base_net,
+            "rope_scaling": {
+                "type": "yarn",
+                "factor": 40.0,
+                "mscale_all_dim": 1.0,
+                "attention_factor": 1.5,
+            },
+        },
+    )
+    assert explicit_af_layer.softmax_scale == pytest.approx(base_scale)
+
+
+def test_rope_cache_normalizes_cuda_device_index(monkeypatch):
+    from lightllm.common.rope import RopeConfig
+
+    current = [0]
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: current[0])
+    assert Rope._normalize_device("cuda") == torch.device("cuda", 0)
+    assert Rope._normalize_device(torch.device("cuda:0")) == torch.device("cuda", 0)
+    current[0] = 3
+    assert Rope._normalize_device("cuda") == torch.device("cuda", 3)
+
+    Rope.clear_cache()
+    cfg = RopeConfig.from_hf_config({"rope_theta": 10000.0}, head_dim=64, max_position=16)
+    created = []
+
+    def fake_build(cls, config, dtype, device="cuda"):
+        dev = cls._normalize_device(device)
+        created.append(str(dev))
+        cos = torch.ones((16, 32), dtype=dtype)
+        sin = torch.zeros((16, 32), dtype=dtype)
+        return cls(config, cos, sin)
+
+    monkeypatch.setattr(Rope, "build", classmethod(fake_build))
+    try:
+        current[0] = 0
+        r_cuda_0 = Rope.from_cache(cfg, dtype=torch.float32, device="cuda")
+        r_explicit_0 = Rope.from_cache(cfg, dtype=torch.float32, device="cuda:0")
+        assert _same_tables(r_cuda_0, r_explicit_0)
+
+        current[0] = 1
+        r_cuda_1 = Rope.from_cache(cfg, dtype=torch.float32, device="cuda")
+        assert not _same_tables(r_cuda_0, r_cuda_1)
+        assert created == ["cuda:0", "cuda:1"]
+    finally:
+        Rope.clear_cache()
+
+
+def test_longrope_infer_state_selects_short_and_long_blocks_per_request():
+    from lightllm.models.llama.infer_struct import LlamaInferStateInfo
+    from lightllm.models.phi3.model import Phi3TpPartModel
+
+    original = 64
+    config = {
+        "rope_theta": 10000.0,
+        "max_position_embeddings": 128,
+        "original_max_position_embeddings": original,
+        "rope_scaling": {
+            "type": "longrope",
+            "short_factor": [1.0] * 32,
+            "long_factor": [2.0] * 32,
+        },
+    }
+    model = _model(Phi3TpPartModel, config, num_layers=1, head_dim=64, max_seq_length=128)
+    model._init_rope(device="cpu")
+    rope = model.layers_infer[0].rope
+    assert rope.cos_cached.shape == (original + 128, 32)
+
+    # Mixed prefill: request 0 is short (32 <= 64), request 1 is long (96 > 64).
+    prefill = LlamaInferStateInfo()
+    prefill.is_prefill = True
+    prefill.max_kv_seq_len = 96
+    prefill.b_seq_len = torch.tensor([32, 96], dtype=torch.int32)
+    prefill.b_q_seq_len = torch.tensor([32, 96], dtype=torch.int32)
+    prefill.position_ids = torch.cat([torch.arange(32, dtype=torch.int32), torch.arange(96, dtype=torch.int32)])
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("lightllm.common.basemodel.infer_struct.InferStateInfo.init_some_extra_state", lambda self, m: None)
+        prefill.init_some_extra_state(model)
+    assert torch.equal(prefill.rope_position_ids[:32], torch.arange(32, dtype=torch.int32))
+    assert torch.equal(prefill.rope_position_ids[32:], torch.arange(96, dtype=torch.int32) + original)
+
+    # Mixed decode: request 0 is short (32 <= 64), request 1 is long (96 > 64).
+    decode = LlamaInferStateInfo()
+    decode.is_prefill = False
+    decode.b_seq_len = torch.tensor([32, 96], dtype=torch.int32)
+    decode.position_ids = torch.tensor([31, 95], dtype=torch.int32)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("lightllm.common.basemodel.infer_struct.InferStateInfo.init_some_extra_state", lambda self, m: None)
+        decode.init_some_extra_state(model)
+    assert torch.equal(decode.rope_position_ids, torch.tensor([31, 95 + original], dtype=torch.int32))

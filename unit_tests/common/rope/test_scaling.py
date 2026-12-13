@@ -104,19 +104,28 @@ def test_dynamic_ntk_rows_inside_trained_range_are_plain_rope():
     assert not torch.allclose(dyn[0][300], build_cos_sin(_cfg({}, head_dim=64, max_position=512))[0][300])
 
 
-def test_longrope_switches_factor_at_original_max_position():
+def test_longrope_stacks_short_and_long_blocks():
     config = {
         "max_position_embeddings": 4096,
         "original_max_position_embeddings": 128,
         "rope_scaling": {"type": "longrope", "short_factor": PHI3_SHORT, "long_factor": PHI3_LONG},
     }
     cos, sin = build_cos_sin(_cfg(config, head_dim=96, max_position=256))
+    assert cos.shape == (128 + 256, 48) and sin.shape == (128 + 256, 48)
     scale = 4096 / 128
     attention_factor = math.sqrt(1 + math.log(scale) / math.log(128))
     exponents = torch.arange(0, 96, 2, dtype=torch.float64) / 96
-    for p, factors in [(127, PHI3_SHORT), (128, PHI3_LONG)]:
+    for row, p, factors in [
+        (0, 0, PHI3_SHORT),
+        (127, 127, PHI3_SHORT),
+        (128 + 0, 0, PHI3_LONG),
+        (128 + 127, 127, PHI3_LONG),
+        (128 + 128, 128, PHI3_LONG),
+        (128 + 255, 255, PHI3_LONG),
+    ]:
         inv_freq = 1.0 / (torch.tensor(factors, dtype=torch.float64) * 10000.0 ** exponents)
-        torch.testing.assert_close(cos[p].double(), torch.cos(p * inv_freq) * attention_factor, atol=1e-4, rtol=0)
+        torch.testing.assert_close(cos[row].double(), torch.cos(p * inv_freq) * attention_factor, atol=1e-4, rtol=0)
+        torch.testing.assert_close(sin[row].double(), torch.sin(p * inv_freq) * attention_factor, atol=1e-4, rtol=0)
 
 
 def _hf_inv_freq(config: dict, head_dim: int, seq_len: Optional[int] = None):
@@ -264,10 +273,41 @@ def test_dynamic_ntk_row_matches_hf_for_sequence_ending_there(position):
     torch.testing.assert_close(sin[position].double(), torch.sin(position * hf_inv_freq), atol=2e-4, rtol=0)
 
 
-@pytest.mark.parametrize("position", [4095, 4096, 5000])
-def test_longrope_row_matches_hf_for_sequence_ending_there(position):
+def test_longrope_short_and_long_blocks_match_hf():
     config, head_dim = HF_CASES["longrope_short"]
-    hf_inv_freq, hf_attention_factor = _hf_inv_freq(config, head_dim, seq_len=position + 1)
-    cos, _ = build_cos_sin(_cfg(config, head_dim=head_dim, max_position=5001))
-    expected = torch.cos(position * hf_inv_freq) * hf_attention_factor
-    torch.testing.assert_close(cos[position].double(), expected, atol=2e-3, rtol=0)
+    original = config["original_max_position_embeddings"]
+    max_position = 5001
+    cos, sin = build_cos_sin(_cfg(config, head_dim=head_dim, max_position=max_position))
+    assert cos.shape == (original + max_position, head_dim // 2)
+    assert sin.shape == (original + max_position, head_dim // 2)
+
+    short_inv_freq, short_attn = _hf_inv_freq(config, head_dim, seq_len=original)
+    for pos in (0, 1, 100, original - 1):
+        torch.testing.assert_close(cos[pos].double(), torch.cos(pos * short_inv_freq) * short_attn, atol=2e-3, rtol=0)
+        torch.testing.assert_close(sin[pos].double(), torch.sin(pos * short_inv_freq) * short_attn, atol=2e-3, rtol=0)
+
+    long_inv_freq, long_attn = _hf_inv_freq(config, head_dim, seq_len=max_position)
+    for pos in (0, 1, 100, original - 1, original, max_position - 1):
+        row = original + pos
+        torch.testing.assert_close(cos[row].double(), torch.cos(pos * long_inv_freq) * long_attn, atol=2e-3, rtol=0)
+        torch.testing.assert_close(sin[row].double(), torch.sin(pos * long_inv_freq) * long_attn, atol=2e-3, rtol=0)
+
+
+@pytest.mark.parametrize("mscale_all_dim", [1.0, 0.707])
+def test_yarn_mscale_all_dim_without_mscale_matches_default_mscale_ratio(mscale_all_dim):
+    from lightllm.common.rope import yarn_mscale
+
+    config = {
+        "rope_theta": 10000.0,
+        "max_position_embeddings": 163840,
+        "rope_scaling": {
+            "type": "yarn",
+            "factor": 40.0,
+            "original_max_position_embeddings": 4096,
+            "mscale_all_dim": mscale_all_dim,
+        },
+    }
+    cos, sin = build_cos_sin(_cfg(config, head_dim=64, max_position=8))
+    _, attention_factor = _inv_freq_and_attention_factor(cos, sin)
+    expected = yarn_mscale(40.0, 1.0) / yarn_mscale(40.0, mscale_all_dim)
+    torch.testing.assert_close(attention_factor, torch.full_like(attention_factor, expected), atol=1e-6, rtol=0)

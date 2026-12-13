@@ -78,6 +78,8 @@ class InferStateInfo:
         self.b_kv_seq_len: torch.Tensor = None
         self.b1_cu_kv_seq_len: torch.Tensor = None
         self.position_ids: torch.Tensor = None
+        # 多段 RoPE 表（如 Qwen 动态 NTK、LongRoPE）对应的查表行号；为 None 时直接使用 position_ids。
+        self.rope_position_ids: Optional[torch.Tensor] = None
         self.max_q_seq_len: int = None
         self.max_kv_seq_len: int = None
 

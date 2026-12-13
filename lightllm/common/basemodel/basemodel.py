@@ -382,9 +382,30 @@ class TpPartBaseModel:
             else:
                 self.prefill_graph.warmup(self)
 
+    def _rope_max_position(self) -> int:
+        args = getattr(self, "args", None)
+        batch_max_tokens = getattr(self, "batch_max_tokens", None)
+        if batch_max_tokens is None:
+            batch_max_tokens = getattr(args, "batch_max_tokens", None)
+        prefill_graph_tokens = 0
+        if getattr(args, "enable_prefill_cudagraph", False):
+            prefill_graph_tokens = int(getattr(args, "prefill_cudagraph_max_handle_token", 0) or 0)
+            if batch_max_tokens is not None:
+                prefill_graph_tokens = min(prefill_graph_tokens, int(batch_max_tokens))
+            tp_world_size = int(getattr(self, "tp_world_size_", 1) or 1)
+            if getattr(args, "enable_tpsp_mix_mode", False) and prefill_graph_tokens > 0 and tp_world_size > 1:
+                prefill_graph_tokens = triton.cdiv(prefill_graph_tokens, tp_world_size) * tp_world_size
+        return max(
+            int(getattr(self, "max_seq_length", 0) or 0),
+            int(batch_max_tokens or 0),
+            int(getattr(self, "graph_max_len_in_batch", 0) or 0),
+            prefill_graph_tokens,
+        )
+
     def _init_rope(self, device: str = "cuda"):
+        max_seq_length = self._rope_max_position()
         for layer in self.layers_infer:
-            layer.init_rope(dtype=self.data_type, max_seq_length=self.max_seq_length, device=device)
+            layer.init_rope(dtype=self.data_type, max_seq_length=max_seq_length, device=device)
 
     def _init_custom(self):
         pass

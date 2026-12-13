@@ -16,8 +16,9 @@ class Phi3TransformerLayerInfer(LlamaTransformerLayerInfer):
         cache_kv = layer_weight.kv_proj.mm(input_emb).view(
             -1, (self.tp_k_head_num_ + self.tp_v_head_num_), self.head_dim_
         )
+        positions = infer_state.position_ids if infer_state.rope_position_ids is None else infer_state.rope_position_ids
         self.rope(
-            infer_state.position_ids,
+            positions,
             q.view(-1, self.tp_q_head_num_, self.head_dim_),
             cache_kv[:, 0 : self.tp_k_head_num_, :],
         )

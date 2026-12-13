@@ -48,7 +48,10 @@ class QWenTpPartModel(LlamaTpPartModel):
         return
 
     def _init_qwen_logn_attn(self):
-        total_seq_len_supported = self.config.get("max_position_embeddings", 8 * 1024)
+        total_seq_len_supported = max(
+            int(self.config.get("max_position_embeddings", 8 * 1024)),
+            self._rope_max_position(),
+        )
         seq_len = self.config.get("seq_length", 2048)
         logn_list = [
             math.log(i, seq_len) if i > seq_len else 1 for i in range(1, total_seq_len_supported + 128 * 1024 + 1)

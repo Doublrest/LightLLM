@@ -11,7 +11,7 @@ from lightllm.common.attention.backend.backends.mla import (
 )
 from lightllm.common.attention.backend.manager import LayerAttentionConfig
 from lightllm.models.deepseek2.triton_kernel.sample_kv import sample_kv
-from lightllm.common.rope import get_rope, yarn_mscale
+from lightllm.common.rope import RopeConfig, get_rope, yarn_mscale
 from lightllm.models.llama.layer_infer.transformer_layer_infer import LlamaTransformerLayerInfer
 from lightllm.models.deepseek2.infer_struct import Deepseek2InferStateInfo
 from lightllm.common.basemodel.triton_kernel.fused_moe.grouped_fused_moe_ep import (
@@ -50,12 +50,16 @@ class Deepseek2TransformerLayerInfer(LlamaTransformerLayerInfer):
         self.topk_group = network_config["topk_group"]
 
         self.softmax_scale = (self.qk_nope_head_dim + self.qk_rope_head_dim) ** (-0.5)
-        if network_config.get("rope_scaling", None) is not None:
-            self.rope_scaling = network_config["rope_scaling"]
-            mscale_all_dim = self.rope_scaling.get("mscale_all_dim", 0)
-            scaling_factor = self.rope_scaling["factor"]
+        rope_cfg = RopeConfig.from_hf_config(
+            network_config,
+            head_dim=self.qk_rope_head_dim,
+            max_position=1,
+            is_neox_style=False,
+        )
+        if rope_cfg.scaling_type == "yarn" and rope_cfg.scaling_params.get("attention_factor") is None:
+            mscale_all_dim = rope_cfg.scaling_params.get("mscale_all_dim", 0)
             if mscale_all_dim:
-                mscale = yarn_mscale(scaling_factor, mscale_all_dim)
+                mscale = yarn_mscale(rope_cfg.scaling_factor, mscale_all_dim)
                 self.softmax_scale = self.softmax_scale * mscale * mscale
         self.enable_cc_method = not os.getenv("DISABLE_CC_METHOD", "False").upper() in ["ON", "TRUE", "1"]
         super().__init__(layer_num, network_config)

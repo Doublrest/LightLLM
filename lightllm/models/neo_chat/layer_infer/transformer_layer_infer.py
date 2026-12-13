@@ -19,8 +19,21 @@ logger = init_logger(__name__)
 def build_neo_rope(network_config: dict, head_dim: int, max_seq_length: int, dtype, device: str = "cuda"):
     max_pos = max(max_seq_length, network_config.get("max_position_embeddings", 0))
     temporal = get_rope(network_config, head_dim=head_dim // 2, max_position=max_pos, dtype=dtype, device=device)
-    hw_config = dict(network_config, rope_theta=network_config.get("rope_theta_hw", 10000.0))
-    spatial = get_rope(hw_config, head_dim=head_dim // 4, max_position=max_pos, dtype=dtype, device=device)
+
+    hw_theta = network_config.get("rope_theta_hw", 10000.0)
+    hw_config = dict(network_config, rope_theta=hw_theta)
+    for key in ("rope_parameters", "rope_scaling"):
+        raw = hw_config.get(key)
+        if isinstance(raw, dict):
+            if "rope_theta" in raw:
+                hw_config[key] = dict(raw, rope_theta=hw_theta)
+            elif any(isinstance(v, dict) and "rope_theta" in v for v in raw.values()):
+                hw_config[key] = {
+                    k: (dict(v, rope_theta=hw_theta) if isinstance(v, dict) and "rope_theta" in v else v)
+                    for k, v in raw.items()
+                }
+    hw_max_pos = max(max_pos, network_config.get("max_position_embeddings_hw", 0))
+    spatial = get_rope(hw_config, head_dim=head_dim // 4, max_position=hw_max_pos, dtype=dtype, device=device)
     return MultiAxisRope([temporal, spatial, spatial])
 
 

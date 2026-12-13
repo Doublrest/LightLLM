@@ -33,30 +33,39 @@ class Rope:
     ) -> None:
         # 当前层的静态 RoPE 配置。
         self.config = config
-        # 预计算余弦表，形状 [max_position, rotary_dim // 2]（ntk_alpha_set 为多段拼接）。
+        # 预计算余弦表，形状 [max_position, rotary_dim // 2]（ntk_alpha_set / longrope 为多段拼接）。
         self.cos_cached = cos_cached
         # 预计算正弦表，形状与 cos_cached 一致。
         self.sin_cached = sin_cached
         # complex64 复数表，形状 [max_position, rotary_dim // 2]；按需惰性构造或直接来自 complex64 建表。
         self._freqs_cis = freqs_cis
 
+    @staticmethod
+    def _normalize_device(device: str | torch.device) -> torch.device:
+        dev = torch.device(device)
+        if dev.type == "cuda" and dev.index is None:
+            return torch.device("cuda", torch.cuda.current_device())
+        return dev
+
     # --- 建表与缓存 ---
     @classmethod
     def build(cls, config: RopeConfig, dtype: torch.dtype, device: str | torch.device = "cuda") -> Rope:
         """按 config 新建一份 cos/sin 表并构造算子实例，不读写共享表缓存。"""
+        dev = cls._normalize_device(device)
         cos, sin = build_cos_sin(config)
         if dtype == torch.complex64:
-            freqs_cis = torch.complex(cos.to(device=device), sin.to(device=device))
+            freqs_cis = torch.complex(cos.to(device=dev), sin.to(device=dev))
             return cls(config, freqs_cis.real, freqs_cis.imag, freqs_cis=freqs_cis)
-        return cls(config, cos.to(device=device, dtype=dtype), sin.to(device=device, dtype=dtype))
+        return cls(config, cos.to(device=dev, dtype=dtype), sin.to(device=dev, dtype=dtype))
 
     @classmethod
     def from_cache(cls, config: RopeConfig, dtype: torch.dtype, device: str | torch.device = "cuda") -> Rope:
         """从共享表缓存复用（或首次构造）cos/sin 表，返回绑定该表的算子实例。"""
-        key = (config.table_key(), dtype, str(torch.device(device)))
+        dev = cls._normalize_device(device)
+        key = (config.table_key(), dtype, str(dev))
         cached = Rope._table_cache.get(key)
         if cached is None:
-            rope = cls.build(config, dtype=dtype, device=device)
+            rope = cls.build(config, dtype=dtype, device=dev)
             Rope._table_cache[key] = (rope.cos_cached, rope.sin_cached, rope._freqs_cis)
             return rope
         cos, sin, freqs_cis = cached

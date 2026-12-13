@@ -238,3 +238,63 @@ def test_mrope_gather_cos_sin_matches_reference(interleaved):
     exp_cos_1d, exp_sin_1d = rope.cos_cached[positions_1d.long()], rope.sin_cached[positions_1d.long()]
     torch.testing.assert_close(cos_1d, exp_cos_1d, atol=0, rtol=0)
     torch.testing.assert_close(sin_1d, exp_sin_1d, atol=0, rtol=0)
+
+
+@requires_cuda
+def test_rope_from_cache_reuses_bare_cuda_and_explicit_device_index():
+    idx = torch.cuda.current_device()
+    cfg = RopeConfig.from_hf_config({"rope_theta": 10000.0}, head_dim=64, max_position=32)
+    Rope.clear_cache()
+    try:
+        r_bare = Rope.from_cache(cfg, dtype=torch.bfloat16, device="cuda")
+        r_indexed = Rope.from_cache(cfg, dtype=torch.bfloat16, device=f"cuda:{idx}")
+        assert r_bare.cos_cached is r_indexed.cos_cached
+        assert r_bare.cos_cached.device == torch.device("cuda", idx)
+    finally:
+        Rope.clear_cache()
+
+
+@requires_cuda
+def test_longrope_mixed_short_and_long_prefill_matches_reference_on_cuda():
+    from types import SimpleNamespace
+    from lightllm.models.llama.infer_struct import LlamaInferStateInfo
+
+    torch.manual_seed(0)
+    original = 64
+    cfg = RopeConfig.from_hf_config(
+        {
+            "rope_theta": 10000.0,
+            "max_position_embeddings": 128,
+            "original_max_position_embeddings": original,
+            "rope_scaling": {
+                "type": "longrope",
+                "short_factor": [1.0 + 0.05 * i for i in range(32)],
+                "long_factor": [2.0 + 0.1 * i for i in range(32)],
+            },
+        },
+        head_dim=64,
+        max_position=128,
+    )
+    rope = Rope.build(cfg, dtype=torch.float32, device="cuda")
+    model = SimpleNamespace(layers_infer=[SimpleNamespace(rope=rope)])
+
+    state = LlamaInferStateInfo()
+    state.is_prefill = True
+    state.max_kv_seq_len = 96
+    state.input_ids = torch.zeros(32 + 96, dtype=torch.int64, device="cuda")
+    state.b_ready_cache_len = torch.zeros(2, dtype=torch.int32, device="cuda")
+    state.b_seq_len = torch.tensor([32, 96], dtype=torch.int32, device="cuda")
+    state.init_some_extra_state(model)
+
+    q = torch.randn(32 + 96, 4, 64, device="cuda", dtype=torch.float32)
+    k = torch.randn(32 + 96, 2, 64, device="cuda", dtype=torch.float32)
+    short_rows = torch.arange(32, device="cuda")
+    long_rows = original + torch.arange(96, device="cuda")
+    expected_rows = torch.cat([short_rows, long_rows])
+    expected_q = _rotate_reference(q, rope.cos_cached[expected_rows], rope.sin_cached[expected_rows], 64, True)
+    expected_k = _rotate_reference(k, rope.cos_cached[expected_rows], rope.sin_cached[expected_rows], 64, True)
+
+    rope(state.rope_position_ids, q, k)
+
+    _assert_rotated(q, expected_q, 64, torch.float32)
+    _assert_rotated(k, expected_k, 64, torch.float32)

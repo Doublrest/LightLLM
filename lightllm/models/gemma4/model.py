@@ -137,8 +137,6 @@ class Gemma4TpPartModel(LlamaTpPartModel):
         return [state]
 
     def _init_custom(self):
-        # gemma4 当前不支持 dp prefill balance
-        assert self.args.enable_dp_prefill_balance is False, "Gemma-4 does not support dp prefill balance"
         if self.config.get("enable_moe_block", False):
             dist_group_manager.new_deepep_group(
                 n_routed_experts=self.config["num_experts"],
